@@ -1,5 +1,6 @@
 import argparse
 import csv
+import json
 import os
 
 import yaml
@@ -24,6 +25,22 @@ def parse_args():
                         help="Preprocessing (masking & rotation) setting, see 'get_dataset_info' in src/utils.py.")
     parser.add_argument("--resolution", type=int, default=448,
                         help="Size of the smaller image edge (in pixels) after resizing.")
+    parser.add_argument("--adaptive", default=False, action=argparse.BooleanOptionalAction,
+                        help="Adaptive-resolution routing (optional mode): screen test images with a cheap gate pass at --gate_resolution for "
+                             "budgeted memory updates (at most --admission_cap image(s) per class and round), decide at the regular --resolution, "
+                             "and recompute the anomaly maps of flagged images at --map_resolution. Default: off (fixed-resolution AnomalyDINO, as in the paper).")
+    parser.add_argument("--gate_resolution", type=int, default=224,
+                        help="Adaptive mode: size of the smaller image edge for the cheap screening (gate) pass.")
+    parser.add_argument("--map_resolution", type=int, default=896,
+                        help="Adaptive mode: size of the smaller image edge for the refined anomaly maps (flagged images only).")
+    parser.add_argument("--gate_threshold", type=float, default=None,
+                        help="Adaptive mode: gate screening threshold; test images below it skip the memory update. "
+                             "Default: calibrated from the gate scores of the reference images.")
+    parser.add_argument("--admission_cap", type=int, default=1,
+                        help="Adaptive mode: max. number of test images admitted to the memory bank per class and round (default 1, the budgeted update).")
+    parser.add_argument("--flag_threshold", type=float, default=None,
+                        help="Adaptive mode: image-level score above which a test image is flagged (anomaly map recomputed at --map_resolution). "
+                             "Default: the gate threshold is used.")
     parser.add_argument("--layer", nargs='+', type=int, default=None,
                         help="Transformer block(s) to take the patch features from (0-based, negative counts from the end, e.g., -1 = last block). "
                              "Several blocks are averaged after L2 normalization. Default: last block (as in the paper). "
@@ -89,6 +106,8 @@ if __name__=="__main__":
 
         model_dir = f"{args.model_name}_{args.resolution}" + (f"_layer{'+'.join(map(str, args.layer))}" if args.layer is not None else "")
         results_dir = f"results_{args.dataset}/{model_dir}/{shot}-shot_preprocess={args.preprocess}"
+        if args.adaptive:
+            results_dir += "_adaptive"
         
         if args.tag is not None:
             results_dir += "_" + args.tag
@@ -133,24 +152,37 @@ if __name__=="__main__":
                             for _ in trange(args.warmup_iters, desc="CUDA warmup", leave=False):
                                 model.extract_features(img_tensor)
                                          
-                        anomaly_scores, time_memorybank, time_inference = run_anomaly_detection(
-                                                                                model,
-                                                                                object_name,
-                                                                                data_root = args.data_root, 
-                                                                                n_ref_samples = shot,
-                                                                                object_anomalies = object_anomalies,
-                                                                                plots_dir = plots_dir,
-                                                                                save_examples = save_examples,
-                                                                                knn_metric = args.knn_metric,
-                                                                                knn_neighbors = args.k_neighbors,
-                                                                                faiss_on_cpu = args.faiss_on_cpu,
-                                                                                masking = masking_default[object_name],
-                                                                                mask_ref_images = args.mask_ref_images,
-                                                                                rotation = rotation_default[object_name],
-                                                                                seed = seed,
-                                                                                save_patch_dists = args.eval_clf, # save patch distances for detection evaluation
-                                                                                save_tiffs = args.eval_segm)      # save anomaly maps as tiffs for segmentation evaluation
-                        
+                        result = run_anomaly_detection(
+                                                        model,
+                                                        object_name,
+                                                        data_root = args.data_root,
+                                                        n_ref_samples = shot,
+                                                        object_anomalies = object_anomalies,
+                                                        plots_dir = plots_dir,
+                                                        save_examples = save_examples,
+                                                        knn_metric = args.knn_metric,
+                                                        knn_neighbors = args.k_neighbors,
+                                                        faiss_on_cpu = args.faiss_on_cpu,
+                                                        masking = masking_default[object_name],
+                                                        mask_ref_images = args.mask_ref_images,
+                                                        rotation = rotation_default[object_name],
+                                                        seed = seed,
+                                                        save_patch_dists = args.eval_clf, # save patch distances for detection evaluation
+                                                        save_tiffs = args.eval_segm,      # save anomaly maps as tiffs for segmentation evaluation
+                                                        adaptive = args.adaptive,         # adaptive-resolution routing (optional mode)
+                                                        gate_resolution = args.gate_resolution,
+                                                        map_resolution = args.map_resolution,
+                                                        gate_threshold = args.gate_threshold,
+                                                        admission_cap = args.admission_cap,
+                                                        flag_threshold = args.flag_threshold)
+                        anomaly_scores, time_memorybank, time_inference = result[:3]
+
+                        # save the routing audit (gate scores, budgeted admissions, refined maps) in adaptive mode
+                        if args.adaptive:
+                            os.makedirs(f"{plots_dir}/{object_name}", exist_ok=True)
+                            with open(f"{plots_dir}/{object_name}/adaptive_audit_seed={seed}.json", "w") as audit_file:
+                                json.dump(result[3], audit_file, indent=2)
+
                         # write anomaly scores and inference times to file
                         for sample, anomaly_score in anomaly_scores.items():
                             inference_time = time_inference[sample]

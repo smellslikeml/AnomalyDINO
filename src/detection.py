@@ -10,6 +10,7 @@ import torch
 
 from src.utils import augment_image, dists2map, plot_ref_images, list_images
 from src.post_eval import mean_top1p
+from src.adaptive import run_adaptive_detection
 
 def run_anomaly_detection(
         model,
@@ -27,7 +28,13 @@ def run_anomaly_detection(
         faiss_on_cpu = False,
         seed = 0,
         save_patch_dists = True,
-        save_tiffs = False):
+        save_tiffs = False,
+        adaptive = False,
+        gate_resolution = 224,
+        map_resolution = 896,
+        gate_threshold = None,
+        admission_cap = 1,
+        flag_threshold = None):
     """
     Main function to evaluate the anomaly detection performance of a given object/product.
 
@@ -46,10 +53,31 @@ def run_anomaly_detection(
     - seed: The seed value for deterministic sampling in few-shot setting. Default is 0.
     - save_patch_dists: Whether to save the patch distances. Default is True. Required to eval detection.
     - save_tiffs: Whether to save the anomaly maps as TIFF files. Default is False. Required to eval segmentation.
+    - adaptive: Whether to use adaptive-resolution routing (optional mode, see src/adaptive.py and the README).
+      Default is False, i.e., the fixed-resolution behavior of the paper. In adaptive mode, a 4-tuple
+      (anomaly_scores, time_memorybank, inference_times, routing_audit) is returned instead of a 3-tuple.
+    - gate_resolution: Resolution of the cheap screening (gate) pass in adaptive mode. Default is 224.
+    - map_resolution: Resolution of the refined anomaly maps in adaptive mode (flagged images only). Default is 896.
+    - gate_threshold: Gate screening threshold in adaptive mode; test images below it skip the memory update.
+      Default is None (calibrated from the gate scores of the reference images).
+    - admission_cap: Max. number of test images admitted to the memory bank per class and round in adaptive mode. Default is 1.
+    - flag_threshold: Image-level score above which a test image is flagged in adaptive mode (map recomputed at
+      map_resolution). Default is None (the gate threshold is used).
     """
 
     assert knn_metric in ["L2", "L2_normalized"]
-    
+
+    if adaptive:
+        # adaptive-resolution routing: the routing decides where and at what resolution scoring happens
+        # (gate at gate_resolution, decision at the model's regular resolution, maps at map_resolution for flagged images only)
+        return run_adaptive_detection(model, object_name, data_root, n_ref_samples, object_anomalies, plots_dir,
+                                      save_examples=save_examples, masking=masking, mask_ref_images=mask_ref_images,
+                                      rotation=rotation, knn_metric=knn_metric, knn_neighbors=knn_neighbors,
+                                      faiss_on_cpu=faiss_on_cpu, seed=seed, save_patch_dists=save_patch_dists,
+                                      save_tiffs=save_tiffs, gate_resolution=gate_resolution,
+                                      map_resolution=map_resolution, gate_threshold=gate_threshold,
+                                      admission_cap=admission_cap, flag_threshold=flag_threshold)
+
     type_anomalies = list(object_anomalies[object_name]) # copy, to not modify the dataset info
     # add 'good' to the anomaly types, if exists...
     good_folder = f"{data_root}/{object_name}/test/good/"

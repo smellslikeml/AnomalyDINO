@@ -84,6 +84,30 @@ python run_anomalydino_batched.py --dataset VisA --data_root data/VisA_pytorch/1
 ```
 Other backbones can be selected with `--model_name` (e.g., `dinov3_vits16`), the resolution with `--resolution`.
 
+### Adaptive-Resolution Routing (optional mode)
+
+`run_anomalydino.py --adaptive` enables an optional adaptive-resolution routing layer on top of the regular fixed-resolution pipeline. The mechanism is from the paper *"Budgeted Memory Updates and Selective High-Resolution Refinement for Few-Shot Industrial Anomaly Detection"* ([arXiv:2612.16943](https://arxiv.org/abs/2612.16943)):
+
+1. **Gate (224):** every test image is screened with a cheap pass at `--gate_resolution` (default 224). Images below the screening threshold (`--gate_threshold`, default: calibrated from the gate scores of the reference images) skip the memory update entirely.
+2. **Decision (448):** the image-level anomaly score always comes from the regular resolution (`--resolution`), never from the gate.
+3. **Budgeted memory updates:** test images that pass the gate update the memory bank with UNLABELED test features, capped at `--admission_cap` (default 1) image per class and round (one round = one anomaly type). Since these updates are unlabeled, a test image's score may depend on the other images of its batch; the run saves an admission audit per object (`adaptive_audit_seed={seed}.json`) that traces every gate score, admission, and refined map.
+4. **Selective refinement (896):** only images whose final 448 score exceeds `--flag_threshold` (default: the gate threshold) get their anomaly map recomputed at `--map_resolution` (default 896). Pixel routing changes anomaly maps only, never image-level scores.
+
+```shell
+python run_anomalydino.py --dataset VisA --shots 1 --preprocess agnostic --data_root data/VisA_pytorch/1cls/ --adaptive
+```
+
+Default behavior is unchanged: without `--adaptive`, the runners behave exactly as before.
+
+**Results:** the mechanism and the numbers below are from the paper above, obtained with the authors' implementation on the paper's own evaluation protocol (six VisA categories, 1-shot, vs. the AnomalyDINO baseline):
+
+| Method (paper's protocol) | 1-shot image AUROC | 1-shot pixel AUROC |
+|---|---|---|
+| AnomalyDINO (paper's baseline) | 94.66 | 97.67 |
+| Adaptive-resolution routing (paper) | **95.35** | **98.46** |
+
+**This port is unmeasured.** The numbers in the table are the paper's, not ours — this repository contains no evaluation of the ported mode, and the paper's numbers do not automatically transfer here (operating-point fidelity of the gate threshold, admission cap schedule, and flagging rule may differ). No comparative claim about this port's performance is made. The mode is distinct from multi-scale evaluation (it adds admission control and a budget) and from memory-bank methods of other model families (e.g., PatchCore/Padim in anomalib); this repository previously performed no test-time memory updates at all — this mode adds that capability, with the paper as its source.
+
 ---
 
 ### DINOv2 vs. DINOv3
